@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>帧播放器+导出</title>
+
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/file-saver@2.0.5/dist/FileSaver.min.js"></script>
+
+<style>
+body{background:#000;color:#fff;font-family:sans-serif;padding:10px}
+video{width:100%;border-radius:8px;background:#111}
+.btn{padding:12px;margin:5px;border:none;border-radius:8px;background:#007bff;color:#fff}
+.info{margin:8px 0;color:#00ff88}
+input{width:80px;padding:8px;background:#222;color:#fff;border:1px solid #444;border-radius:6px}
+.bar{height:8px;background:#333;margin-top:10px}
+.fill{height:100%;background:#00ff88;width:0%}
+</style>
+</head>
+
+<body>
+
+<h3>帧播放器 + 区间导出</h3>
+
+<div class="info" id="info">加载视频...</div>
+
+<video id="v" controls></video>
+
+<br>
+<button class="btn" onclick="openFile()">打开视频</button>
+<button class="btn" onclick="prevFrame()">上一帧</button>
+<button class="btn" onclick="nextFrame()">下一帧</button>
+<button class="btn" onclick="capture()">截图</button>
+
+<br><br>
+
+起始帧 <input id="start" value="0">
+结束帧 <input id="end" value="50">
+
+<button class="btn" onclick="exportFrames()">导出ZIP</button>
+
+<div class="bar"><div class="fill" id="bar"></div></div>
+
+<script>
+const v = document.getElementById("v");
+const info = document.getElementById("info");
+
+let fps = 30;
+let totalFrames = 0;
+
+const canvas = document.createElement("canvas");
+const ctx = canvas.getContext("2d");
+
+// seek跳转等待真正渲染完成，修复跳转帧画面没刷新就截图
+function seekVideo(time){
+    return new Promise(resolve=>{
+        const onSeeked = ()=>{
+            v.removeEventListener('seeked', onSeeked);
+            resolve();
+        };
+        v.addEventListener('seeked', onSeeked);
+        v.currentTime = time;
+    });
+}
+
+// 打开视频
+function openFile(){
+    let i=document.createElement("input");
+    i.type="file";
+    i.accept="video/*";
+    i.onchange=e=>{
+        v.src=URL.createObjectURL(e.target.files[0]);
+    };
+    i.click();
+}
+
+// 修正：读取视频元数据fps，抛弃错误的requestAnimationFrame测速
+v.onloadedmetadata = async ()=>{
+    // 优先使用video元数据fps，部分浏览器暴露webkitVideoDecodedFrameRate
+    if(v.webkitVideoDecodedFrameRate){
+        fps = v.webkitVideoDecodedFrameRate;
+    }else{
+        // 兜底 fallback，根据常用容器；部分MP4拿不到元数据只能靠估算
+        fps = 30;
+    }
+    totalFrames = Math.round(v.duration * fps);
+    updateInfo();
+};
+
+// 更新显示
+function updateInfo(){
+    let curr = Math.round(v.currentTime * fps);
+    info.innerText = `当前帧:${curr} / 总帧:${totalFrames} / FPS≈${fps}`;
+}
+
+v.ontimeupdate = updateInfo;
+
+// 帧控制
+async function prevFrame(){
+    v.pause();
+    const curFrame = Math.round(v.currentTime * fps);
+    await seekVideo(Math.max(0, (curFrame - 1)/fps));
+    updateInfo();
+}
+
+async function nextFrame(){
+    v.pause();
+    const curFrame = Math.round(v.currentTime * fps);
+    await seekVideo((curFrame + 1)/fps);
+    updateInfo();
+}
+
+// 截图
+async function capture(){
+    canvas.width=v.videoWidth;
+    canvas.height=v.videoHeight;
+    ctx.drawImage(v,0,0);
+
+    let a=document.createElement("a");
+    a.href=canvas.toDataURL();
+    a.download="frame.png";
+    a.click();
+}
+
+// 🚀 区间导出ZIP（修复seek等待，按真实帧序号导出）
+async function exportFrames(){
+    let s=parseInt(start.value)||0;
+    let e=parseInt(end.value)||10;
+
+    if(e<s){alert("结束帧要大于开始帧");return;}
+
+    let zip=new JSZip();
+    let total=e-s+1;
+    let bar=document.getElementById("bar");
+
+    for(let i=s;i<=e;i++){
+        // 跳转到该帧时间点，等待seek完成画面刷新
+        await seekVideo(i / fps);
+        await new Promise(r=>requestAnimationFrame(r));
+
+        canvas.width=v.videoWidth;
+        canvas.height=v.videoHeight;
+        ctx.drawImage(v,0,0);
+
+        let blob=await new Promise(res=>canvas.toBlob(res));
+        zip.file(i+".png", blob);
+
+        let progress=(i-s+1)/total*100;
+        bar.style.width=progress+"%";
+    }
+
+    let content = await zip.generateAsync({type:"blob",compression:"STORE"});
+    saveAs(content, "frames.zip");
+
+    bar.style.width="100%";
+}
+</script>
+
+</body>
+</html>
